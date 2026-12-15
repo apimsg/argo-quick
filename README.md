@@ -221,6 +221,35 @@ sh /root/argo-restart.sh
 
 ---
 
+## 只有控制台，怎么连进机器（浏览器终端）
+
+没有入站端口、SSH 也连不上时，用 `argo-console.sh`：**ttyd + Cloudflare Quick Tunnel**，把本机终端映射成一个 HTTPS 网页。
+
+root 登录面板控制台，把 `argo-console.sh` **整段粘贴**执行。它会：
+
+1. 下载 ttyd（约 1.3 MB）；cloudflared 已有就复用
+2. 在 `127.0.0.1:17681` 起 ttyd，随机密码 + Basic Auth，可写
+3. 用 quick tunnel 暴露成 `https://<随机>.trycloudflare.com`
+4. 打印地址 / 用户名 / 密码，并存到 `/root/webterm.txt`
+
+浏览器打开地址，输入 `admin` + 密码，就是 root 终端（可复制粘贴、中文正常、可滚动）。
+
+| 项 | 说明 |
+|---|---|
+| 入站端口 | **不需要**，cloudflared 主动往外连 |
+| 已有代理 | **不动**：只按 `/run/webterm-*.pid` 清理自己上次起的进程 |
+| 域名变化 | cloudflared 进程退出后重跑脚本即可，密码会重新生成 |
+| 安全 | URL 随机 + Basic Auth，不要把地址密码发给别人 |
+| 关闭 | `kill $(cat /run/webterm-ttyd.pid) $(cat /run/webterm-cf.pid)` |
+| 429 报错 | `quick tunnel provisioning failed with status 429` = CF 限流，等 1~2 分钟重跑 |
+
+**要真 SSH 客户端（scp / VS Code）**：Quick Tunnel 只转 HTTP/WebSocket，不转裸 TCP，不能直接 `ssh -p`。两条路：
+
+- **有域名**：Cloudflare Named Tunnel + Access（`cloudflared tunnel login` → `create` → ingress `ssh://localhost:22` → `route dns`），本地 `cloudflared access ssh --hostname ssh.example.com` 配 `ProxyCommand`。
+- **没域名**：chisel 等 WS 隧道套在 quick tunnel 后面，或直接用上面的浏览器终端。
+
+---
+
 ## 防封能力评估
 
 | 维度 | 评级 | 依据 |
@@ -285,6 +314,9 @@ flowchart LR
 **Q：下载卡住 / 超时？**
 脚本内置三个 GitHub 镜像（`ghfast.top`、`gh-proxy.com`、`ghproxy.net`），直连失败会自动切换。都失败就是机器整体出网有问题。
 
+**Q：cloudflared 退出 1，日志 `quick tunnel provisioning failed with status 429`？**
+Cloudflare 对无账号临时隧道按 IP 限流，不是脚本或配置问题。新版脚本已内置重试（最多 6 次，每次间隔 20s）；手动重拉可等 1~2 分钟再执行 `sh /root/argo-restart.sh`。短时间内反复重跑更容易触发。长期用请上 named tunnel（需域名 + CF 账号），不受此限流。
+
 **Q：链接导入后连不上？**
 按顺序查三处：① `servername` 和 `Host` 是否都等于隧道域名；② 路径是否带上前导 `/`；③ `alpn` 是否设成 `http/1.1`。Cloudflare 的 WS 走 h2 会握手失败。
 
@@ -316,6 +348,7 @@ rm -rf /opt/x /usr/local/bin/cf /var/log/x.log /var/log/cf.log /root/argo-link.t
 | `argo-quick.sh` | 首次部署，整段粘贴或 `sh` 执行 |
 | `argo-restart.sh` | 重启后重新拉隧道，复用 UUID 和路径 |
 | `argo-restart-paste.txt` | `argo-restart.sh` 的自存版，粘一次就永久落盘 |
+| `argo-console.sh` | 只有控制台时开浏览器终端（ttyd + quick tunnel） |
 
 ---
 
