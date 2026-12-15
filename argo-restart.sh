@@ -21,17 +21,34 @@ fi
 
 [ -n "$(pidof cf)" ] && kill $(pidof cf) 2>/dev/null || true
 sleep 1
-: >/var/log/cf.log
-nohup /usr/local/bin/cf tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:10000 >/var/log/cf.log 2>&1 &
-echo "等新域名..."
+echo "等新域名（429 限流会自动重试）..."
 
-H=""; i=0
-while [ $i -lt 45 ]; do
-  H=$(grep -o '[a-z0-9-]*\.trycloudflare\.com' /var/log/cf.log 2>/dev/null | head -1)
+H=""; tries=0
+while [ $tries -lt 6 ]; do
+  tries=$((tries+1))
+  : >/var/log/cf.log
+  nohup /usr/local/bin/cf tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:10000 >/var/log/cf.log 2>&1 &
+  CF_PID=$!
+  i=0
+  while [ $i -lt 20 ]; do
+    H=$(grep -o '[a-z0-9-]*\.trycloudflare\.com' /var/log/cf.log 2>/dev/null | head -1)
+    [ -n "$H" ] && break
+    kill -0 "$CF_PID" 2>/dev/null || break
+    sleep 2; i=$((i+1))
+  done
   [ -n "$H" ] && break
-  sleep 2; i=$((i+1))
+  if grep -q 'status 429' /var/log/cf.log 2>/dev/null; then
+    echo "  第 $tries 次：Cloudflare 临时隧道限流 429"
+  else
+    echo "  第 $tries 次失败：$(tail -2 /var/log/cf.log | tr '\n' ' ')"
+  fi
+  kill "$CF_PID" 2>/dev/null || true
+  if [ $tries -lt 6 ]; then
+    echo "  等 20s 重试..."
+    sleep 20
+  fi
 done
-[ -n "$H" ] || { echo "没抓到域名："; tail -20 /var/log/cf.log; exit 1; }
+[ -n "$H" ] || { echo "6 次都没抓到域名："; tail -20 /var/log/cf.log; exit 1; }
 
 LINK="vless://$U@$H:443?encryption=none&security=tls&sni=$H&fp=chrome&alpn=http%2F1.1&type=ws&host=$H&path=$(echo $P | sed 's#/#%2F#g')#Argo-WS"
 echo "$LINK" >/root/argo-link.txt
