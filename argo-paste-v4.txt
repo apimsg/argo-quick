@@ -1,0 +1,36 @@
+XA=64; CA=amd64
+case "$(uname -m)" in aarch64|arm64) XA=arm64-v8a; CA=arm64;; armv7l) XA=arm32-v7a; CA=arm;; esac
+echo "ARCH=$(uname -m) -> $XA/$CA"
+command -v unzip >/dev/null || (apt-get update -qq && apt-get install -y -qq unzip curl) || apk add --no-cache unzip curl
+mkdir -p /opt/x; B=https://github.com
+XU="$B/XTLS/Xray-core/releases/download/v24.9.30/Xray-linux-$XA.zip"
+[ -x /opt/x/xray ] || { curl -fsSL -m 180 -o /tmp/x.zip "$XU"; unzip -oq /tmp/x.zip -d /opt/x; chmod +x /opt/x/xray; }
+CFU="$B/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$CA"
+[ -x /usr/local/bin/cf ] || { curl -fsSL -m 180 -o /usr/local/bin/cf "$CFU"; chmod +x /usr/local/bin/cf; }
+/opt/x/xray version | head -1; /usr/local/bin/cf --version
+U=$(cat /proc/sys/kernel/random/uuid); P="/ws$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+cat >/opt/x/c.json <<EOF
+{"log":{"loglevel":"warning"},
+ "dns":{"servers":["1.1.1.1","8.8.8.8"],"queryStrategy":"UseIPv4"},
+ "inbounds":[{"listen":"127.0.0.1","port":10000,"protocol":"vless",
+   "settings":{"clients":[{"id":"$U"}],"decryption":"none"},
+   "streamSettings":{"network":"ws","wsSettings":{"path":"$P"}}}],
+ "outbounds":[{"protocol":"freedom","settings":{"domainStrategy":"ForceIPv4"}}]}
+EOF
+/opt/x/xray run -test -c /opt/x/c.json >/dev/null && echo CONFIG_OK
+pkill -x xray; pkill -x cf; sleep 1
+nohup /opt/x/xray run -c /opt/x/c.json >/var/log/x.log 2>&1 &
+H=""
+for i in 1 2 3 4 5 6; do
+  : >/var/log/cf.log
+  nohup /usr/local/bin/cf tunnel --no-autoupdate --edge-ip-version 4 --protocol http2 --url http://127.0.0.1:10000 >/var/log/cf.log 2>&1 &
+  for j in $(seq 1 15); do H=$(grep -o '[a-z0-9-]*\.trycloudflare\.com' /var/log/cf.log | head -1); [ -n "$H" ] && break; sleep 2; done
+  [ -n "$H" ] && break
+  grep -q 'status 429' /var/log/cf.log && echo "try$i 429" || tail -1 /var/log/cf.log
+  pkill -x cf; sleep 20
+done
+echo "HOST=$H"
+L="vless://$U@$H:443?encryption=none&security=tls"
+L="$L&sni=$H&fp=chrome&alpn=http%2F1.1&type=ws&host=$H"
+L="$L&path=$(echo $P | sed 's#/#%2F#g')#Argo-V4"
+echo "$L" | tee /root/argo-link.txt
